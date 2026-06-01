@@ -1,8 +1,7 @@
 #### CAFE Tutorial: Download and process NDVI
-# Step 2: Calculate summer average and aggregate
+# Step 2: Calculate summer average
 
-#Author: Jinjie Liu
-#Date: 2/22/2026
+# Author: Jinjie Liu
 
 
 # Load packages
@@ -10,6 +9,7 @@ import os
 import re
 import math
 import numpy as np
+import pandas as pd
 import xarray as xr
 import rioxarray as rxr
 import rasterio
@@ -51,36 +51,16 @@ def modis_mask(qc_layer, n_bits, qa_bits_from, qa_bits_to, qa_bits_reject):
 ########################### Read in Data ###################################
 # Set directory
 datadir = ".data" #Fill in with your directory
-suffolk_dir = os.path.join(datadir, "Suffolk")
+inputdir = os.path.join(datadir, "modis_layers")
 
 # List files (Aqua has much more data)
-aqua_data_files = sorted([
-    f for f in os.listdir(suffolk_dir)
+aqua_summer = sorted([
+    f for f in os.listdir(inputdir)
     if re.match(r"MYD13.*\.hdf$", f)
 ])
 
-# Data are available in 16 day increments. Summer is most of interest. 
-# Adjust dates for your time period. 
-# If you are working with a period of multiple years, that includes a leap year,
-# you may need to repeat this process for that year specifically, as summer
-# will be a different date range.
-d1 = datetime.strptime("2020-06-01", "%Y-%m-%d")
-d1 = int(d1.strftime("%j"))
-d2 = datetime.strptime("2020-08-31", "%Y-%m-%d")
-d2 = int(d2.strftime("%j"))
-
-# Identify summer 2020 files (Julian day filtering)
-# Julian day range for June 1 to Aug 31, 2020
-summer_days = set(range(d1, d2+1))
-
-# MYD13 date is characters 14 to 16 in filename (R is 1-based; Python is 0-based)
-aqua_summer_2020 = [
-    f for f in aqua_data_files
-    if int(f[13:16]) in summer_days
-]
-
 # Read in data
-hdf_files = [os.path.join(suffolk_dir, f) for f in aqua_summer_2020]
+hdf_files = [os.path.join(inputdir, f) for f in aqua_summer]
 
 nlayers_per_snap = 12
 
@@ -97,7 +77,7 @@ for f in hdf_files:
         # layer 3 contains the vegetation index "quality" layer.
         print(desc)
         j = counter * nlayers_per_snap + i
-        out_tif = r".data\Suffolk\{}.tif".format(j)
+        out_tif = r".data\modis_layers\{}.tif".format(j)
         gdal.Translate(
         out_tif,
         name,
@@ -105,24 +85,43 @@ for f in hdf_files:
         )
 
         # Open as xarray DataArray
-        da = rxr.open_rasterio(out_tif, masked=True)
+        da = rxr.open_rasterio(out_tif, masked=True, chunks={"x": 1000, "y": 1000})
+        da = da.squeeze()
         snap_layers.append(da)
         da.close()
 
     # Stack into single snapshot
-    snap = xr.concat(snap_layers, dim="band")
+    snap = xr.concat(snap_layers, dim="layer")
     datasets.append(snap)
     counter = counter + 1
 
-data_summer_2020 = xr.concat(datasets, dim="band")
+data_summer = xr.concat(datasets, dim="time", join="override", compat="override", coords="minimal")
+layer_names = [
+    "250m 16 days NDVI",
+    "250m 16 days EVI",
+    "250m 16 days VI Quality",
+    "250m 16 days red reflectance",
+    "250m 16 days NIR reflectance",
+    "250m 16 days blue reflectance",
+    "250m 16 days MIR reflectance",
+    "250m 16 days view zenith angle",
+    "250m 16 days sun zenith angle",
+    "250m 16 days relative azimuth angle",
+    "250m 16 days composite day of the year",
+    "250m 16 days pixel reliability"
+]
 
+data_summer = data_summer.assign_coords(
+    layer=layer_names
+)
 ########################### Quality control ###################################
+interdir = os.path.join(datadir, "masked")
+os.makedirs(interdir, exist_ok=True)
+
 # For each tile (16-day snapshot), we need to mask areas that do not have
 # sufficient pixel quality. For this step, we will break up our raster layers by
 # time point and then mask the NDVI and EVI layers using the VI quality layer. 
-nsnaps = data_summer_2020.sizes["band"] // nlayers_per_snap
-if nsnaps != math.floor(nsnaps):
-   print("Unexpected number of layers / snapshot size")
+nsnaps = data_summer.sizes["time"]
 
 # The links below have more information about the different layers. 
 # The VI quality layer has a binary value with several binary bits - each bit
@@ -155,15 +154,12 @@ to_bits   = np.array([2, 9, 11, 14, 16])
 reject    = ["01,10,11", "1", "1", "000,011,100,101,110,111", "1"]
 
 for i in range(nsnaps):
-    start = i * nlayers_per_snap
-    end = start + nlayers_per_snap
-
-    r_snap = data_summer_2020.isel(band=slice(start, end))
-
     print(f"Processing snapshot {i+1}")
 
-    # VI Quality band (typically band index 2)
-    qc = r_snap.isel(band=2)
+    r_snap = data_summer.isel(time=i)
+
+    # Find QA layer (VI Quality)
+    qc = r_snap.sel(layer="250m 16 days VI Quality")
     plt.figure()
     qc.plot()
     plt.title(f"Quality snapshot {i+1}")
@@ -189,7 +185,7 @@ for i in range(nsnaps):
            origin='upper',  # optional, to match R's top-left origin
            aspect='equal')  # preserves correct x:y ratio
 
-    # Legend: black = 1
+    # Legend
     legend_elements = [
         Patch(facecolor="yellow", edgecolor="yellow", label="1")
     ]
@@ -202,7 +198,11 @@ for i in range(nsnaps):
     plt.show()
 
     # Choose which bands to mask: NDVI and EVI are the first two
-    ndvi_evi = r_snap.isel(band=[0,1])
+    ndvi_evi = r_snap.sel(layer=[
+            "250m 16 days NDVI",
+            "250m 16 days EVI"
+        ])
+
     # If modis_mask returns TRUE for good pixels (keep), use directly.
     # If it marks bad pixels as TRUE, uncomment the invert line below:
     # quality_mask <- !quality_mask
@@ -212,7 +212,7 @@ for i in range(nsnaps):
 
     # write snapshot out as GeoTIFF (one file per snapshot)
     out_fname = os.path.join(
-        suffolk_dir,
+        interdir,
         f"summer_snapshot_{i+1}_masked.tif"
     )
 
@@ -221,7 +221,7 @@ for i in range(nsnaps):
 
 ####################### Processing to Season ###################################
 # List masked snapshot files
-data_masked_dir = os.path.join(datadir, "Suffolk")
+data_masked_dir = os.path.join(datadir, "masked")
 data_masked_files = [f for f in os.listdir(data_masked_dir) if f.startswith("summer_snapshot")]
 
 # Open all layers as xarray DataArray
@@ -230,38 +230,104 @@ for f in data_masked_files:
     da = rxr.open_rasterio(os.path.join(data_masked_dir, f), masked=True)
     masked_layers.append(da)
 
+# Stack along time dimension
+data_masked = xr.concat(
+    masked_layers,
+    dim="time"
+    #join="override",
+    #compat="override",
+    #coords="minimal"
+)
+
+print(data_masked.coords["band"].values)
+
+# Rename band dimension to layer
+data_masked = data_masked.rename({"band": "layer"})
+
+# Assign names
+data_masked = data_masked.assign_coords(
+    layer=[
+        "250m 16 days NDVI",
+        "250m 16 days EVI"
+    ]
+)
+
+print(data_masked.layer.values)
+
 # Add time to data. We need the original file names for this since they have
 # the date in them.
-time_vals = []
+# Extract YYYYJJJ
+yjjj_all = [
+    os.path.basename(f).split(".")[1][1:]
+    for f in hdf_files
+]
 
-for f in aqua_summer_2020:
-  year = int(f[9:13])
-  jday = int(f[13:16])
-  date = np.datetime64(f"{year}-01-01") + np.timedelta64(jday-1, "D")
-  time_vals.append(date)
+print(yjjj_all)
 
-# Stack together and assign a new time dimension
-data_masked = xr.concat(masked_layers, dim="time")
-data_masked = data_masked.assign_coords(time=("time", time_vals))
+# Unique dates
+yjjj_unique = np.unique(yjjj_all)
 
-# Select NDVI and EVI layers only
-#ndvi_summer_2020 = data_masked.isel(band=0)
-#evi_summer_2020 = data_masked.isel(band=1)
+# Convert YYYYJJJ -> DATETIME
+dates_unique = pd.to_datetime(
+    yjjj_unique,
+    format="%Y%j"
+)
 
-ndvi_summer_2020 = data_masked.isel(band=0) * 10000
-evi_summer_2020  = data_masked.isel(band=1) * 10000
+print(dates_unique)
 
-# Read Suffolk County shapefile
-# Bring in data for Suffolk County in Massachusetts again.
+# Assign the date
+data_masked = data_masked.assign_coords(
+    time=dates_unique
+)
+
+print(data_masked.time.values)
+
+# Get NDVI and EVI only
+ndvi_summer = data_masked.sel(
+    layer="250m 16 days NDVI"
+)
+
+evi_summer = data_masked.sel(
+    layer="250m 16 days EVI"
+)
+
+# Create unique layer names with dates
+ndvi_names = [
+    f"250m_16_days_NDVI_{d.strftime('%Y%m%d')}"
+    for d in dates_unique
+]
+
+evi_names = [
+    f"250m_16_days_EVI_{d.strftime('%Y%m%d')}"
+    for d in dates_unique
+]
+
+print(ndvi_names)
+print(evi_names)
+
+# Assign names as coordinates
+ndvi_summer = ndvi_summer.assign_coords(
+    time_name=("time", ndvi_names)
+)
+
+evi_summer = evi_summer.assign_coords(
+    time_name=("time", evi_names)
+)
+
+print(ndvi_summer.time_name.values)
+print(evi_summer.time_name.values)
+
+# Bring in your administrative boundaries again.
+# Example: Suffolk County in Massachusetts.
 # This time we will use it to crop our data down to Suffolk County. Right now we 
 # have data for the tile(s) that intersect with our area of interest, so we can use
 # the outline of the county to remove the excess pixels in the raster layers.
 # Shapefiles for USA geometries can be found at: 
 # https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html
 destination_dir = "D:\\CAFE_DATA_MANAGEMENT\\NDVI\\census_data\\"  # Specify where you want to save the extracted shapefiles
-ma_county = gpd.read_file(os.path.join(destination_dir, "tl_2020_us_county.shp"))
+all_county = gpd.read_file(os.path.join(destination_dir, "tl_2020_us_county.shp"))
 # Suffolk County, MA
-ma_county_suff = ma_county.loc[ma_county["GEOID"] == "25025"]
+ma_county_suff = all_county.loc[all_county["GEOID"] == "25025"]
 
 # Reproject shapefile to raster CRS
 crs_raster = data_masked.rio.crs
@@ -272,45 +338,115 @@ minx, miny, maxx, maxy = ma_suffolk_proj.total_bounds
 
 print("Extent:", minx, miny, maxx, maxy)
 
-suff_ndvi_summer_2020 = ndvi_summer_2020.rio.clip_box(
+crop_ndvi_summer = ndvi_summer.rio.clip_box(
     minx=minx,
     miny=miny,
     maxx=maxx,
     maxy=maxy
 )
 
-suff_evi_summer_2020 = evi_summer_2020.rio.clip_box(
+crop_evi_summer = evi_summer.rio.clip_box(
     minx=minx,
     miny=miny,
     maxx=maxx,
     maxy=maxy
 )
-
-#suff_ndvi_summer_2020 = ndvi_summer_2020.rio.clip(ma_county_suff_proj.geometry, ma_county_suff_proj.crs, drop=True)
-#suff_evi_summer_2020 = evi_summer_2020.rio.clip(ma_county_suff_proj.geometry, ma_county_suff_proj.crs, drop=True)
 
 # Plot this new Suffolk county only layer.
 # We should now see that we no longer see the entire tile, just Suffolk County.
 plt.figure()
-suff_ndvi_summer_2020.isel(time=0).plot(cmap="viridis")
+crop_ndvi_summer.isel(time=0).plot(cmap="viridis")
+plt.title("Cropped NDVI")
 plt.show()
 
-# Calculate mean across time (summer average)
-suff_ndvi_avgsummer_20 = suff_ndvi_summer_2020.mean(dim="time", skipna=True)
-suff_evi_avgsummer_20 = suff_evi_summer_2020.mean(dim="time", skipna=True)
+# FUNCTION: Calculate annual summer mean
+def annual_mean_by_year(rast, years):
+    out_list = []
 
-plt.figure()
-suff_ndvi_avgsummer_20.plot(cmap="viridis")
-plt.show()
+    # Convert time coordinate to pandas datetime
+    dates = pd.to_datetime(rast.time.values)
 
-plt.figure()
-suff_evi_avgsummer_20.plot(cmap="viridis")
-plt.show()
+    sample_name = str(rast.time_name.values[0])
+    prefix = re.sub(r"_\d{8}$", "", sample_name)
+    print("Prefix:", prefix)
 
-# Write to GeoTIFF
-out_ndvi = os.path.join(datadir, "Suffolk", "summer_mean", "suffolk_2020_mean_ndvi.tif")
-out_evi = os.path.join(datadir, "Suffolk", "summer_mean", "suffolk_2020_mean_evi.tif")
+    for yr in years:
+        # Select indices for this year
+        sel = dates.year == yr
 
-suff_ndvi_avgsummer_20.rio.to_raster(out_ndvi)
-suff_evi_avgsummer_20.rio.to_raster(out_evi)
+        if sel.sum() == 0:
+            print(f"No layers found for year {yr}")
+            continue
+
+        # Subset
+        subr = rast.sel(time=sel)
+
+        # Mean across time dimension
+        yr_mean = subr.mean(dim="time", skipna=True)
+
+        representative_time = subr.time.values[0]
+
+        yr_mean = yr_mean.expand_dims(
+            time=[representative_time]
+        )
+
+        # Add descriptive layer name
+        yr_mean = yr_mean.assign_coords(
+            time_name=("time", [f"{prefix}_{yr}"])
+        )
+        
+        out_list.append(yr_mean)
+
+    # Combine yearly means
+    result = xr.concat(out_list, dim="time")
+
+    return result
+
+# Years of interest
+years = np.arange(2020, 2023)
+
+# Calculate annual means
+crop_ndvi_avgsummer_byyear = annual_mean_by_year(
+    crop_ndvi_summer,
+    years
+)
+
+crop_evi_avgsummer_byyear = annual_mean_by_year(
+    crop_evi_summer,
+    years
+)
+
+print(crop_ndvi_avgsummer_byyear)
+print(crop_evi_avgsummer_byyear)
+
+# Plot results
+for i in range(len(crop_ndvi_avgsummer_byyear.time)):
+    da = crop_ndvi_avgsummer_byyear.isel(time=i)
+    plt.figure(figsize=(6, 5))
+    da.plot(cmap="viridis")
+    plt.title(str(da.time_name.values))
+    plt.show()
+
+for i in range(len(crop_evi_avgsummer_byyear.time)):
+    da = crop_evi_avgsummer_byyear.isel(time=i)
+    plt.figure(figsize=(6, 5))
+    da.plot(cmap="viridis")
+    plt.title(str(da.time_name.values))
+    plt.show()
+
+# Write output rasters
+outdir = os.path.join(datadir, "summer_mean")
+os.makedirs(outdir, exist_ok=True)
+
+# NDVI
+crop_ndvi_avgsummer_byyear.rio.to_raster(
+    os.path.join(outdir, "mean_summer_ndvi.tif")
+)
+
+# EVI
+crop_evi_avgsummer_byyear.rio.to_raster(
+    os.path.join(outdir, "mean_summer_evi.tif")
+)
+
+print("Finished writing rasters.")
 

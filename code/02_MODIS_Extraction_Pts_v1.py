@@ -6,9 +6,9 @@
 # Modifications:
 #   Code modified from: https://github.com/Climate-CAFE/ERA5-daily-heat-aggregation-python
 #
-# *************************************************************** #
+# **************************************************************** #
 # ~~~~~~~  MODIS Re-Analysis Raster Aggregation Point      ~~~~~~~ #
-# *************************************************************** #
+# **************************************************************** #
 #   Adapted from scripts developed by Keith Spangler, Muskaan Khemani for 
 #       processing raster data onto polygon boundaries:
 #       https://github.com/Climate-CAFE/population_weighting_raster_data/blob/main/Population_Weighting_Raster_to_Census_Units.R
@@ -16,10 +16,10 @@
 # Overview:
 #     Process MODIS rasters to administrative boundaries. This script is the 
 #     first in a two-step raster processing process (following the steps to 
-#     create hourly WBGT and UTCI in scripts 1-4). In this script we build
+#     create annual NDVI and EVI in scripts 0-1). In this script we build
 #     a polygon grid that intersects our polygons of interest against the grid
-#     of MODIS WBGT and UTCI inputs. This will be used to calculate area-weighted
-#     estimates of heat metrics at the polygon level
+#     of MODIS NDVI and EVI inputs. This will be used to calculate area-weighted
+#     estimates of greenness metrics at the polygon level
 
 # Note need to install the latest version of packages to meet version requirement.
 # To install GDAL for Python on Windows, first download binaries of gdal and python
@@ -134,7 +134,7 @@ def make_fishnet(outputGridfn,xmin,xmax,ymin,ymax,rows,cols):
 # Set up directories to read in and output data
 #
 dir_path = "D:\\CAFE_DATA_MANAGEMENT\\NDVI\\PythonApplication1\\PythonApplication1\\.data\\"
-modis_dir = dir_path + "Suffolk\\summer_mean\\"
+modis_dir = dir_path + "summer_mean\\"
 points_dir = dir_path + "MODIS_Fishnet\\"
 
 # LOAD Shapefile. This approach involves a US application for Suffolk County, 
@@ -204,7 +204,11 @@ if "geometry" not in input_shape.columns:
 # Read in the fishnet created previously
 #
 modis_fishnet = gpd.read_file(os.path.join(points_dir, 'modis_fishnet.shp'))
+
+#Match same coordinate reference system (CRS) between the fishnet and MODIS raster
+#
 modis_fishnet = modis_fishnet.set_crs(new_crs)
+
 # Match the CRS of the wards shapefile to the fishnet and confirm match
 #
 input_shape = input_shape.to_crs(modis_fishnet.crs)
@@ -340,7 +344,7 @@ extraction_pts = extraction_pts.drop(columns=["FID"], errors="ignore")
 extraction_pts = extraction_pts.reset_index(drop=True)
 
 # Build output path
-output_path = f"{points_dir}/MODIS_county_usreg{region_in}_extraction_pts.gpkg"
+output_path = f"{points_dir}/MODIS_extraction_pts.gpkg"
 
 # Save extraction points
 extraction_pts.to_file(output_path, driver="GPKG", mode='w')

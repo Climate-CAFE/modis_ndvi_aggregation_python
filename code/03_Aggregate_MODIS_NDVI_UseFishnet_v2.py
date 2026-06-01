@@ -6,9 +6,9 @@
 # Modifications:
 #   Code modified from: https://github.com/Climate-CAFE/modis5-daily-heat-aggregation-python
 #
-# *************************************************************** #
+# **************************************************************** #
 # ~~~~~~~  MODIS Re-Analysis Raster Aggregation Point      ~~~~~~~ #
-# *************************************************************** #
+# **************************************************************** #
 #   Adapted from scripts developed by Keith Spangler, Muskaan Khemani for 
 #       processing raster data onto polygon boundaries:
 #       https://github.com/Climate-CAFE/population_weighting_raster_data/blob/main/Population_Weighting_Raster_to_Census_Units.R
@@ -65,9 +65,9 @@ if gpd.__version__ < "1.0.1" or xarray.__version__ < "2024.9.0" \
 # Set up directories to read in and output data
 #
 dir_path = "D:\\CAFE_DATA_MANAGEMENT\\NDVI\\PythonApplication1\\PythonApplication1\\.data\\"
-modis_interdir = dir_path + "Suffolk\\summer_mean\\"
-outdir = dir_path + "OutputData\\"
-points_dir = dir_path + "MODIS_Fishnet\\"
+modis_interdir = dir_path + "summer_mean\\" # Directory where summer mean NDVI and EVI are output
+outdir = dir_path + "OutputData\\" # Output directory for tract-aggregated NDVI/EVI
+points_dir = dir_path + "MODIS_Fishnet\\" # Input directory for extraction points
 
 ################### Run Processing to Aggregate ##########################
 
@@ -76,9 +76,9 @@ points_dir = dir_path + "MODIS_Fishnet\\"
 #
 agg_geo = "GEOID"
 
-# Set year to process
+# Set year range to process
 #
-years_to_agg = list(range(2020, 2021))
+years_to_agg = list(range(2020, 2023))
 
 # Define a function to calculate sums such that if all values are NA then it returns
 # NA rather than 0.
@@ -91,94 +91,79 @@ def sumfun(x):
 
 
 # Input GEOID
-region_in = "25025"
+#region_in = "25025"
 
-# Read in extraction points (equivalent to vect())
+# Read in extraction points
 #
-input_path = f"{points_dir}/MODIS_county_usreg{region_in}_extraction_pts.gpkg"
+input_path = f"{points_dir}/MODIS_extraction_pts.gpkg"
 extraction_pts = gpd.read_file(input_path)
 
-# List all MODIS NDVI and EVI files
+# Read in mean summer NDVI and EVI from previous step
 #
-all_files = glob.glob(os.path.join(modis_interdir, "*.tif"))
+ndvi_allyrs = rioxarray.open_rasterio(
+    os.path.join(modis_interdir, "mean_summer_ndvi.tif")
+)
 
-# Filter using regex (ndvi.*.tif OR evi.*.tif)
-#
-modis_files = [f for f in all_files if re.search(r"(ndvi.*\.tif$|evi.*\.tif$)", f)]
+ndvi_allyrs = ndvi_allyrs.assign_coords(
+    band=[f"{year} 250m 16 days NDVI" for year in years_to_agg]
+)
 
-ndvi_all = None
-evi_all = None
+evi_allyrs = rioxarray.open_rasterio(
+    os.path.join(modis_interdir, "mean_summer_evi.tif")
+)
+
+evi_allyrs = evi_allyrs.assign_coords(
+    band=[f"{year} 250m 16 days EVI" for year in years_to_agg]
+)
 
 for year in years_to_agg:
     print(f"Now processing {year}")
 
-    # Subset files for this year
+    # Subset to year from all layers
     #
-    modis_files_yr = [f for f in modis_files if str(year) in os.path.basename(f)]
-
-    # Separate NDVI and EVI
-    #
-    ndvi_file = [f for f in modis_files_yr if "ndvi" in os.path.basename(f).lower()][0]
-    evi_file  = [f for f in modis_files_yr if "evi" in os.path.basename(f).lower()][0]
-
-    # Read in NDVI and EVI
-    #
-    ndvi = rioxarray.open_rasterio(ndvi_file).squeeze()
-    evi  = rioxarray.open_rasterio(evi_file).squeeze()
-
-    # Rename the layers from "mean" to something more descriptive
-    #
-    ndvi = ndvi.rename(f"summer_mean_ndvi_{year}")
-    evi  = evi.rename(f"summer_mean_evi_{year}")
-
+    ndvi = ndvi_allyrs.sel(
+    band=f"{year} 250m 16 days NDVI"
+    )
+    
+    evi = evi_allyrs.sel(
+    band=f"{year} 250m 16 days EVI"
+    )
+    
     # Reproject the layers to WGS84 (EPSG:4326)
     #
     ndvi = ndvi.rio.reproject("EPSG:4326")
     evi  = evi.rio.reproject("EPSG:4326")
 
-    # Stack along new "time" dimension
-    #
-    if ndvi_all is None:
-        ndvi_all = ndvi.expand_dims(time=[year])
-    else:
-        ndvi_all = xarray.concat([ndvi_all, ndvi.expand_dims(time=[year])], dim="time")
-
-    if evi_all is None:
-        evi_all = evi.expand_dims(time=[year])
-    else:
-        evi_all = xarray.concat([evi_all, evi.expand_dims(time=[year])], dim="time")
-
-    # Combine NDVI and EVI stacks
-    #
-    list_rasters = xarray.concat([ndvi_all, evi_all], dim="variable")
-    
     # Project points to match raster CRS
     #
-    extraction_pts_cut = extraction_pts.to_crs(ndvi_all.rio.crs)
+    extraction_pts_cut = extraction_pts.to_crs(ndvi.rio.crs)
 
-    # Convert point geometries to coordinates
-    #
-    coords = pd.DataFrame({
-        "x": extraction_pts_cut.geometry.x,
-        "y": extraction_pts_cut.geometry.y
-    })
+    # ensure coords exist
+    extraction_pts_cut = extraction_pts_cut.copy()
+    extraction_pts_cut["x"] = extraction_pts_cut.geometry.x
+    extraction_pts_cut["y"] = extraction_pts_cut.geometry.y
 
     # Extract daily summaries to point-based grid
     #
-    ndvi_vals = ndvi_all.xvec.extract_points(extraction_pts_cut["geometry"], 
-                                        x_coords="x", 
-                                        y_coords="y")
-    ndvi_series = pd.Series(ndvi_vals.values.flatten(), name=ndvi_all.name)
+    ndvi_vals = ndvi.xvec.extract_points(extraction_pts_cut.geometry,
+                                         x_coords="x",
+                                         y_coords="y")
 
     # Join results with extraction points (includes geographic identifiers)
     #
-    ndvi_pts = extraction_pts_cut.reset_index(drop=True).join(ndvi_series)
+    ndvi_pts = extraction_pts_cut.reset_index(drop=True).copy()
+    ndvi_pts["NDVI"] = ndvi_vals.values.squeeze()
 
-    evi_vals = evi_all.xvec.extract_points(extraction_pts_cut["geometry"], 
-                                        x_coords="x", 
-                                        y_coords="y")
-    evi_series = pd.Series(evi_vals.values.flatten(), name=evi_all.name)
-    evi_pts = extraction_pts_cut.reset_index(drop=True).join(evi_series)
+    # Extract daily summaries to point-based grid
+    #
+    evi_vals = evi.xvec.extract_points(extraction_pts_cut.geometry,
+                                       x_coords="x",
+                                       y_coords="y")
+
+    # Join results with extraction points (includes geographic identifiers)
+    #
+    evi_pts = extraction_pts_cut.reset_index(drop=True).copy()
+    evi_pts["EVI"] = evi_vals.values.squeeze()
 
     ####################### Link Missing Data ##################################
     # Note that here were are linking points that are missing to the nearest
@@ -195,7 +180,7 @@ for year in years_to_agg:
     # or very close to the coastline.
     # Create NA indicator column (example assumes 2020 variable name exists)
     #
-    col_name = "summer_mean_ndvi_2020"
+    col_name = "NDVI"
 
     ndvi_pts_gdf["ndvi_status"] = ndvi_pts_gdf[col_name].isna().map({True: "NA", False: "Not NA"})
 
@@ -215,16 +200,16 @@ for year in years_to_agg:
     # land extent
     # Variable names
     #
-    varname_ndvi = f"summer_mean_ndvi_{year}"
-    varname_evi  = f"summer_mean_evi_{year}"
-
+    ndvi_col = next(col for col in ndvi_pts_gdf.columns if "NDVI" in col)
+    evi_col = next(col for col in evi_pts_gdf.columns if "EVI" in col)
+    
     # Subset missing and available
     #
-    ndvi_pts_missing = ndvi_pts_gdf[ndvi_pts_gdf[varname_ndvi].isna()]
-    evi_pts_missing  = evi_pts_gdf[evi_pts_gdf[varname_evi].isna()]
+    ndvi_pts_missing = ndvi_pts_gdf[ndvi_pts_gdf[ndvi_col].isna()]
+    evi_pts_missing  = evi_pts_gdf[evi_pts_gdf[evi_col].isna()]
 
-    ndvi_pts_avail = ndvi_pts_gdf[~ndvi_pts_gdf[varname_ndvi].isna()]
-    evi_pts_avail  = evi_pts_gdf[~evi_pts_gdf[varname_evi].isna()]
+    ndvi_pts_avail = ndvi_pts_gdf[~ndvi_pts_gdf[ndvi_col].isna()]
+    evi_pts_avail  = evi_pts_gdf[~evi_pts_gdf[evi_col].isna()]
 
     # Rejoin updated data with those already including temp
     #
@@ -236,52 +221,35 @@ for year in years_to_agg:
     ndvi_pts_df = ndvi_pts.drop(["geometry", "ndvi_status"], axis=1).copy()
     evi_pts_df  = evi_pts.drop("geometry", axis=1).copy()
 
-    # Extract columns relevant to MODIS data
+    # Add year column
+    ndvi_pts_df["year"] = year
+    evi_pts_df["year"] = year
+
+    # Combine data into single dataframe
     #
-    ndvi_cols = [c for c in ndvi_pts_df.columns if c not in ["ID.1"] + list(extraction_pts.columns)]
-    evi_cols  = [c for c in evi_pts_df.columns if c not in ["ID.1"] + list(extraction_pts.columns)]
+    # Columns used for joining
+    join_cols = [col for col in extraction_pts.columns if col != "geometry"]
 
-    # Set names for MODIS variables based on input raster naming
-    #
-    ndvi_name = ndvi_all.name[:16]
-    evi_name  = evi_all.name[:15]
+    # Select relevant columns
+    ndvi_subset = ndvi_pts_df[join_cols + ["year", ndvi_col]]
+    evi_subset = evi_pts_df[join_cols + ["year", evi_col]]
 
-    # Transpose the data frame to get time series format (long-form)
-    #
-    ndvi_long = ndvi_pts_df.melt(
-        id_vars=[c for c in ndvi_pts_df.columns if c not in ndvi_cols],
-        value_vars=ndvi_cols,
-        var_name="date",
-        value_name=ndvi_name
-    )
-
-    # Extract year from column names
-    #
-    ndvi_long["date"] = ndvi_long["date"].str.extract(r"(\d{4})$")
-
-    evi_long = evi_pts_df.melt(
-        id_vars=[c for c in evi_pts_df.columns if c not in evi_cols],
-        value_vars=evi_cols,
-        var_name="date",
-        value_name=evi_name
-    )
-
-    evi_long["date"] = evi_long["date"].str.extract(r"(\d{4})$")
-
-    # Keep only needed columns
-    #
-    evi_long = evi_long[["UniqueID", "date", evi_name]]
-
-    # Join NDVI and EVI
-    #
-    MODIS_complete = pd.merge(
-        ndvi_long,
-        evi_long,
-        on=["UniqueID", "date"],
+    # Left join
+    MODIS_complete = ndvi_subset.merge(
+        evi_subset,
+        on=join_cols + ["year"],
         how="left"
     )
 
-    ############################## County Aggregation ############################
+    # Rename columns
+    MODIS_complete = MODIS_complete.rename(
+        columns={
+            ndvi_col: "summer_mean_ndvi",
+            evi_col: "summer_mean_evi"
+        }
+    )
+
+    ########################## Tract/Administrative Aggregation ###################
     # In this step, we will use the extraction points to extract the MODIS grid cell
     # underlying each portion of a ward across the entire raster stack of values.
     # We again will follow the same process for each individual variable, and use 
@@ -290,7 +258,7 @@ for year in years_to_agg:
     # Identify variables to aggregate
     #
     varnames = [c for c in MODIS_complete.columns 
-                if c not in list(extraction_pts.columns) + ["date", "ID.1"]]
+                if c not in list(extraction_pts.columns) + ["date", "ID.1", "year"]]
 
     finaloutput = None
 
@@ -308,19 +276,19 @@ for year in years_to_agg:
         #
         avail_df = MODIS_complete[~MODIS_complete[var].isna()].copy()
 
-        # Sum weights by group (agg_geo + date)
+        # Sum weights by group (agg_geo + year)
         #
         avail = (
             avail_df
-            .groupby([agg_geo, "date"], as_index=False)["SpatWt"]
+            .groupby([agg_geo, "year"], as_index=False)["SpatWt"]
             .agg(sumfun)
             .rename(columns={"SpatWt": "SpatWt_sumfun"})
         )
      
-        # Merge this value back into the longform MODIS data
+        # Merge this value back into the MODIS data
         #
         MODIS_complete = MODIS_complete.merge(
-            avail, on=[agg_geo, "date"], how="left"
+            avail, on=[agg_geo, "year"], how="left"
         )
 
         # Re-weight the area weight by dividing by total available weight
@@ -333,7 +301,7 @@ for year in years_to_agg:
         #
         check = (
             MODIS_complete[~MODIS_complete[var].isna()]
-            .groupby([agg_geo, "date"])["SpatWt"]
+            .groupby([agg_geo, "year"])["SpatWt"]
             .agg(sumfun)
             .reset_index()
         )
@@ -347,19 +315,19 @@ for year in years_to_agg:
 
         # Multiply the variable of interest (here "newvarname") by the weighting value and then
         # sum up the resultant values within admin boundaries. This is an area-weighted average.
-        # We will also divide by 100 million, as NDVI/EVI values range from -1 to 1 but are stored
+        # We will also divide by 10000, as NDVI/EVI values range from -1 to 1 but are stored
         # as large whole numbers to preserve decimal points.
         #
         greenvar = f"{var}_Wt"
         MODIS_complete[greenvar] = (
-            MODIS_complete[var] * MODIS_complete["SpatWt"] / 100000000
+            MODIS_complete[var] * MODIS_complete["SpatWt"] / 10000
         )
 
         # Aggregate (area-weighted average)
         #
         final = (
             MODIS_complete
-            .groupby([agg_geo, "date"], as_index=False)[greenvar]
+            .groupby([agg_geo, "year"], as_index=False)[greenvar]
             .agg(sumfun)
         )
 
@@ -367,7 +335,7 @@ for year in years_to_agg:
         #
         expected_rows = (
             len(extraction_pts[agg_geo].unique()) *
-            len(MODIS_complete["date"].unique())
+            len(MODIS_complete["year"].unique())
         )
 
         if len(final) != expected_rows:
@@ -386,7 +354,7 @@ for year in years_to_agg:
             finaloutput = final
         else:
             finaloutput = finaloutput.merge(
-                final, on=[agg_geo, "date"], how="left"
+                final, on=[agg_geo, "year"], how="left"
         )
 
     ####################### Quality Control of Output ############################
@@ -435,11 +403,11 @@ for year in years_to_agg:
 
     # Output results by year to output directory
     # Save CSV
-    csv_path = f"{outdir}/county_agg_MODIS_{year}_ndvi_evi_region{region_in}.csv"
+    csv_path = f"{outdir}/agg_MODIS_{year}_ndvi_evi.csv"
     finaloutput.to_csv(csv_path, index=False)
 
     # Save RDS equivalent (use pickle)
-    pkl_path = f"{outdir}/county_agg_MODIS_{year}_ndvi_evi_region{region_in}.pkl"
+    pkl_path = f"{outdir}/agg_MODIS_{year}_ndvi_evi_.pkl"
     finaloutput.to_pickle(pkl_path)
 
    

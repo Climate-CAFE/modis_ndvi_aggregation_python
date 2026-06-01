@@ -1,7 +1,9 @@
 #### CAFE Tutorial: Download and process NDVI
-
 #Author: Jinjie Liu
-#Date: 1/27/2026
+
+# Adapted from this tutorial: https://rspatial.org/modis/2-download.html, which
+# shares information on how to apply methods found in the book 
+# "Geographic Information Analysis" by David O'Sullivan and David J. Unwin (2nd Edition, 2010).
 
 # Load packages
 #
@@ -81,18 +83,23 @@ download_and_extract_census_data(download_url, destination_dir)
 # Set directory to save the downloaded NASA earthdata
 #
 datadir = Path(".data")
-(datadir / "Suffolk").mkdir(parents=True, exist_ok=True)
+(datadir / "modis_layers").mkdir(parents=True, exist_ok=True)
 
+# Select a product- we have chosen "MODIS/Aqua Vegetation Indices 
+# 16-Day L3 Global 250m SIN Grid V061". Read more below:
+# https://www.earthdata.nasa.gov/data/catalog/lpcloud-myd13q1-061
 # Find Earthdata set 
 # https://www.earthdata.nasa.gov/data/catalog/lpcloud-mod13q1-061#toc-file-naming-convention
 product_aqua = "MYD13Q1"   # MODIS Aqua 16-day, 250 m; NDVI/EVI
 
 # Set time frame
 #
-start = "2020-07-01"
-end   = "2020-07-31"
+years = list(range(2020, 2023))
 
-# Bring in data for Suffolk County in Massachusetts. 
+
+# Bring in data for your administrative boundaries as a shapefile. 
+# As an example, we've included Suffolk County in Massachusetts. 
+# We will use the overall county boundary, then aggregate at the tract level.
 # Shapefiles for USA geometries can be found at: 
 # https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html
 #
@@ -103,6 +110,9 @@ ma_county_suff = ma_county.loc[ma_county["GEOID"] == "25025"]
 # earthaccess uses bounding boxes
 minx, miny, maxx, maxy = ma_county_suff.total_bounds
 
+# Downloading MODIS data from NASA Earthdata requires making an account. 
+# You can do so here: https://urs.earthdata.nasa.gov/
+# Your login credentials will need to be referenced when downloading the data
 # Login to NASA Earthdata
 # https://earthaccess.readthedocs.io/en/latest/user_guide/authenticate/
 
@@ -110,22 +120,41 @@ auth = earthaccess.login(persist=True)
 
 ############ Search and download Earthdata ###########
 
-results = earthaccess.search_data(
-    short_name=product_aqua,
-    temporal=(start, end),
-    bounding_box= (minx, miny, maxx, maxy)
-)
+# Use info to download data from NASA (Aqua).
+# There will be one file for each 16-day period between the start and end date
 
-files = earthaccess.download(
-    results,
-    local_path=datadir / "Suffolk"
-)
+for yr in years:
+    # Default option here is to download June 1 - Aug 31 for each year. 
+    # If you have a specific date range, modify these lines.
+    start = str(yr) + "-06-01"
+    end   = str(yr) + "-08-31"
+
+    results = earthaccess.search_data(
+        short_name=product_aqua,
+        temporal=(start, end),
+        bounding_box= (minx, miny, maxx, maxy)
+    )
+
+    files = earthaccess.download(
+        results,
+        local_path=datadir / "modis_layers"
+    )
+
+    print("Completed download for {}".format(yr))
 
 ############ Bring in raster and plot it ###########
+# The file naming convention of the downloaded files is as follows:
+# Starts with the product name (MYD13Q1)
+# Followed by the Julian date of acquisition formatted as AYYYYDDD, tile identifier,
+# version of data collected (061), Julian date and time as production formatted as 
+# YYYYDDDHHMMSS, and the data format (hdf).
+
+# One of the file names for Suffolk County looks like this:
+# "MYD13Q1.A2020169.h12v04.061.2020340091454.hdf"
 
 # Tranlate HDF4 to GeoTIFF
 #
-hdf_file = r".data\Suffolk\MYD13Q1.A2020169.h12v04.061.2020340091454.hdf"
+hdf_file = r".data\modis_layers\MYD13Q1.A2020169.h12v04.061.2020340091454.hdf"
 
 ds = gdal.Open(hdf_file)
 
@@ -135,7 +164,7 @@ for name, desc in ds.GetSubDatasets():
 ndvi_subdataset = find_subdataset("NDVI")
 print(ndvi_subdataset)
 
-ndvi_out_tif = r".data\Suffolk\NDVI.tif"
+ndvi_out_tif = r".data\modis_layers\NDVI.tif"
 
 gdal.Translate(
     ndvi_out_tif,
@@ -146,7 +175,7 @@ gdal.Translate(
 redFlect_subdataset = find_subdataset("red reflectance")
 print(redFlect_subdataset)
 
-redFlect_out_tif = r".data\Suffolk\REDFLECT.tif"
+redFlect_out_tif = r".data\modis_layers\REDFLECT.tif"
 
 gdal.Translate(
     redFlect_out_tif,
@@ -157,7 +186,7 @@ gdal.Translate(
 vi_subdataset = find_subdataset("VI Quality")
 print(vi_subdataset)
 
-vi_out_tif = r".data\Suffolk\VI.tif"
+vi_out_tif = r".data\modis_layers\VI.tif"
 
 gdal.Translate(
     vi_out_tif,
